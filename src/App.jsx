@@ -38,6 +38,8 @@ import {
   watchAuth,
 } from './lib/cloud';
 import {
+  DRIVE_STREAM_BASE,
+  driveStreamUrl,
   fetchDriveLibrary,
   isDriveItem,
   mergeDriveLibrary,
@@ -262,6 +264,7 @@ export default function App() {
   const targetAlbumRef = useRef(null);
   const playOnLoadRef = useRef(false);
   const pendingRestoreRef = useRef(null);
+  const driveEmbedRef = useRef(null);
   const toastTimer = useRef(null);
 
   const [albums, setAlbums] = useState([]);
@@ -278,6 +281,8 @@ export default function App() {
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState('all');
   const [playerOpen, setPlayerOpen] = useState(false);
+  // Canción de Drive cuyo audio no cargó por el proxy: se usa el iframe de Google.
+  const [driveEmbedId, setDriveEmbedId] = useState(null);
   const [nextUpId, setNextUpId] = useState(null);
   const [busy, setBusy] = useState('');
   const [toast, setToast] = useState('');
@@ -591,14 +596,25 @@ export default function App() {
 
     if (track.blob) {
       start(track.blob);
+    } else if (track.driveId && DRIVE_STREAM_BASE && driveEmbedId !== track.id) {
+      // Audio de Drive por el proxy propio: reproduce la canción completa con
+      // el reproductor de ONDA (Range, búsqueda y avance automático).
+      audio.src = driveStreamUrl(track.driveId);
+      setTime(0);
+      setDuration(track.duration || 0);
+      audio.load();
+      if (playOnLoadRef.current) {
+        playOnLoadRef.current = false;
+        audio.play().catch(() => {});
+      }
     } else if (track.driveId) {
-      // Drive bloquea el audio directo por hotlink: se reproduce con su
-      // reproductor incrustado, que se monta en el reproductor ampliado.
+      // Sin proxy (o si el archivo falló): Google bloquea el audio directo, así
+      // que se usa su reproductor incrustado dentro del reproductor ampliado.
       audio.pause();
       audio.removeAttribute('src');
       audio.load();
       setTime(0);
-      setDuration(track.duration || 0);
+      setDuration(0);
       setIsPlaying(false);
       pendingRestoreRef.current = null;
       if (playOnLoadRef.current) {
@@ -629,11 +645,15 @@ export default function App() {
       audio.pause();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [currentId, user, notify]);
+  }, [currentId, user, notify, driveEmbedId]);
 
   useEffect(() => {
     if (audioRef.current) audioRef.current.volume = volume;
   }, [volume]);
+
+  useEffect(() => {
+    driveEmbedRef.current = driveEmbedId;
+  }, [driveEmbedId]);
 
   const toggle = useCallback(() => {
     const audio = audioRef.current;
@@ -647,8 +667,8 @@ export default function App() {
       return;
     }
     const track = tracksRef.current.find((t) => t.id === cid);
-    if (track?.driveId) {
-      // El play/pausa vive dentro del reproductor de Drive: se abre para usarlo.
+    if (track?.driveId && (!DRIVE_STREAM_BASE || driveEmbedRef.current === track.id)) {
+      // El play/pausa vive dentro del reproductor de Google: se abre para usarlo.
       setPlayerOpen(true);
       return;
     }
@@ -736,7 +756,7 @@ export default function App() {
   const playTrack = useCallback((track, queueIds) => {
     const audio = audioRef.current;
     if (navRef.current.currentId === track.id) {
-      if (track.driveId) {
+      if (track.driveId && (!DRIVE_STREAM_BASE || driveEmbedRef.current === track.id)) {
         setPlayerOpen(true);
         return;
       }
@@ -816,6 +836,12 @@ export default function App() {
     const audio = e.target;
     const dur = isFinite(audio.duration) ? audio.duration : 0;
     if (dur) setDuration(dur);
+    const track = tracksRef.current.find((t) => t.id === navRef.current.currentId);
+    if (track?.driveId && dur && Math.abs((Number(track.duration) || 0) - dur) > 1) {
+      // La duración de Drive se mide una vez y queda guardada en el dispositivo.
+      putTrack({ ...track, duration: dur }).catch(() => {});
+      setTracks((prev) => prev.map((t) => (t.id === track.id ? { ...t, duration: dur } : t)));
+    }
     const pending = pendingRestoreRef.current;
     if (pending && pending.trackId === navRef.current.currentId) {
       pendingRestoreRef.current = null;
@@ -835,6 +861,15 @@ export default function App() {
         /* navegador sin soporte */
       }
     }
+  };
+
+  const onAudioError = () => {
+    if (!audioRef.current?.getAttribute('src')) return;
+    const track = tracksRef.current.find((t) => t.id === navRef.current.currentId);
+    if (!track?.driveId || driveEmbedRef.current === track.id) return;
+    setDriveEmbedId(track.id);
+    setIsPlaying(false);
+    setPlayerOpen(true);
   };
 
   const onTimeUpdate = (e) => {
@@ -1342,6 +1377,7 @@ export default function App() {
         onEnded={() => next(true)}
         onLoadedMetadata={onLoadedMetadata}
         onTimeUpdate={onTimeUpdate}
+        onError={onAudioError}
       />
 
       <header className="topbar">
@@ -1750,7 +1786,10 @@ export default function App() {
         track={currentTrack}
         album={currentAlbum}
         isPlaying={isPlaying}
-        isDrive={isDriveItem(currentTrack)}
+        driveEmbed={
+          Boolean(currentTrack?.driveId) &&
+          (!DRIVE_STREAM_BASE || driveEmbedId === currentTrack.id)
+        }
         time={time}
         duration={duration}
         volume={volume}

@@ -9,6 +9,14 @@ export const DRIVE_ID_PREFIX = 'drive-';
 
 export const driveId = (rawId) => `${DRIVE_ID_PREFIX}${rawId}`;
 
+// Proxy propio (worker/drive-proxy.js): es la única forma de que el navegador
+// reciba el audio de Drive con Range y CORS. Sin proxy, Google bloquea el
+// hotlink y se usa su reproductor incrustado como alternativa.
+export const DRIVE_STREAM_BASE = import.meta.env.VITE_DRIVE_STREAM_BASE || '';
+
+export const driveStreamUrl = (fileId) =>
+  `${DRIVE_STREAM_BASE}?id=${encodeURIComponent(fileId)}`;
+
 export const isDriveItem = (item) =>
   item?.source === 'drive' || String(item?.id || '').startsWith(DRIVE_ID_PREFIX);
 

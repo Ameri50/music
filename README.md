@@ -23,8 +23,8 @@ Las canciones también pueden vivir en una carpeta pública de Google Drive, sin
 
 - `scripts/sync-drive.mjs` recorre la carpeta (incluidas subcarpetas), agrupa los álbumes, quita duplicados y escribe `public/drive-library.json`. No necesita API key: lee el listado público de `embeddedfolderview`.
 - El workflow `.github/workflows/drive-sync.yml` regenera ese archivo cada ~10 minutos y lo publica en la rama `gh-pages`. Lo que agregues o borres en Drive se refleja solo en la app (puede tardar unos minutos).
-- El audio se reproduce con el **reproductor incrustado de Google Drive** dentro del reproductor ampliado. Google bloquea la descarga y el streaming directo de archivos por hotlink (responde 403 a las peticiones del navegador), así que play, pausa y avance se controlan en ese reproductor; en ONDA, *Siguiente* y *Anterior* cambian de canción y *Abrir en Drive* enseña el archivo original.
-- Las canciones de Drive no tienen duración en la lista (muestra *Drive*) ni avanzan solas al terminar: al no poder escuchar el audio, la app no sabe cuándo acaba. La biblioteca sigue funcionando igual.
+- El audio se reproduce **en la propia app**, con el reproductor de ONDA (play/pausa, barra, búsqueda, avance automático y reproducción en segundo plano). Google bloquea las peticiones del navegador a sus archivos (responde 403 por hotlink), así que el audio pasa por un proxy propio: el Worker `worker/drive-proxy.js` que se despliega gratis en Cloudflare y reenvía el archivo con soporte de `Range`.
+- Para activarlo: crea un Worker en Cloudflare, pega el contenido de `worker/drive-proxy.js`, publícalo y compila la app con `VITE_DRIVE_STREAM_BASE=https://<tu-worker>.workers.dev`. Sin esa variable (o si un archivo falla) ONDA usa el reproductor incrustado de Google como alternativa.
 - Los álbumes de Drive son de **solo lectura** en ONDA: se agregan, renombran o borran desde la carpeta de Drive.
 
 ## Por qué no trae el audio de YouTube

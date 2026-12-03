@@ -29,7 +29,7 @@ export default function TrackList({ tracks, albumsById, currentId, isPlaying, on
                 </span>
               </span>
               <span className="track-dur">
-                {track.driveId ? 'Drive' : fmtTime(track.duration)}
+                {track.driveId && !track.duration ? 'Drive' : fmtTime(track.duration)}
               </span>
             </button>
             {onLyrics && (

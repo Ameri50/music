@@ -114,7 +114,9 @@ function SheetRow({ track, album, index, active, isPlaying, playMode, onPlay, on
             {[track.artist || album?.artist, album?.name].filter(Boolean).join(' · ') || 'ONDA'}
           </span>
         </span>
-        <span className="sheet-row-dur">{track.driveId ? 'Drive' : fmtTime(track.duration)}</span>
+        <span className="sheet-row-dur">
+          {track.driveId && !track.duration ? 'Drive' : fmtTime(track.duration)}
+        </span>
       </button>
       {!active && (
         <button
@@ -134,7 +136,7 @@ export default function Player({
   track,
   album,
   isPlaying,
-  isDrive = false,
+  driveEmbed = false,
   time,
   duration,
   volume,
@@ -169,9 +171,9 @@ export default function Player({
   const pickerRef = useRef(null);
 
   useEffect(() => {
-    if (!isDrive) setDriveArmed(false);
+    if (!driveEmbed) setDriveArmed(false);
     else if (open) setDriveArmed(true);
-  }, [isDrive, open]);
+  }, [driveEmbed, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -198,9 +200,9 @@ export default function Player({
   const remaining = Math.max(0, (duration || 0) - (time || 0));
   const list = tab === 'queue' ? queueTracks : allTracks;
   const sheetVisible = open && Boolean(track);
-  // Con una canción de Drive el reproductor de Google vive dentro de la hoja:
-  // se mantiene montada (aunque esté oculta) para que el audio no se corte.
-  const sheetMounted = Boolean(track) && (open || isDrive);
+  // Con el reproductor incrustado de Google, la hoja se mantiene montada
+  // (aunque esté oculta) para que el audio no se corte.
+  const sheetMounted = Boolean(track) && (open || driveEmbed);
   const driveViewUrl = track?.driveId
     ? `https://drive.google.com/file/d/${encodeURIComponent(track.driveId)}/view`
     : '';
@@ -256,7 +258,7 @@ export default function Player({
   return (
     <>
       <div className={`player ${track ? '' : 'is-empty'} ${sheetVisible ? 'is-open' : ''}`}>
-        {!isDrive && (
+        {!driveEmbed && (
           <div className="seek-wrap">
             <input
               className="seek"
@@ -298,7 +300,7 @@ export default function Player({
                   ? [artistName, albumName].filter(Boolean).join(' · ')
                   : 'Elige una canción'}
               </span>
-              {track && !isDrive && (
+              {track && !driveEmbed && (
                 <span className="now-time">
                   {fmtTime(time)} / {fmtTime(duration)}
                 </span>
@@ -333,10 +335,10 @@ export default function Player({
               onClick={onToggle}
               disabled={!track}
               aria-label={
-                isDrive ? 'Abrir reproductor de Google Drive' : isPlaying ? 'Pausar' : 'Reproducir'
+                driveEmbed ? 'Abrir reproductor de Google Drive' : isPlaying ? 'Pausar' : 'Reproducir'
               }
             >
-              {isPlaying && !isDrive ? Icon.pause : Icon.play}
+              {isPlaying && !driveEmbed ? Icon.pause : Icon.play}
             </button>
             <button className="icon-btn" onClick={onNext} disabled={!track} aria-label="Siguiente" title="Siguiente">
               {Icon.next}
@@ -351,7 +353,7 @@ export default function Player({
             </button>
           </div>
 
-          {!isDrive && (
+          {!driveEmbed && (
             <div className="vol">
               <span className="vol-icon">{Icon.volume}</span>
               <input
@@ -375,7 +377,7 @@ export default function Player({
           aria-hidden={open ? undefined : true}
         >
           <section
-            className={`sheet ${isDrive ? 'is-drive' : ''}`}
+            className="sheet"
             role="dialog"
             aria-modal="true"
             aria-label="Reproductor ampliado"
@@ -396,7 +398,7 @@ export default function Player({
             </div>
 
             <div className="sheet-scroll" ref={scrollRef}>
-              {isDrive ? (
+              {driveEmbed ? (
                 <div className="drive-frame">
                   {driveArmed && (
                     <iframe
@@ -426,7 +428,7 @@ export default function Player({
                 </button>
               </div>
 
-              {isDrive ? (
+              {driveEmbed ? (
                 <div className="sheet-drive-controls">
                   <button className="sheet-ctrl" onClick={onPrev} aria-label="Anterior" title="Anterior">
                     {Icon.prev}
@@ -499,7 +501,7 @@ export default function Player({
               )}
 
               <div className="sheet-next">
-                {isDrive ? (
+                {driveEmbed ? (
                   'Play, pausa y avance están dentro del reproductor de Google Drive.'
                 ) : upNext ? (
                   <>
