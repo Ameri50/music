@@ -217,6 +217,8 @@ export default function App() {
   const [volume, setVolume] = useState(1);
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState('all');
+  const [playerOpen, setPlayerOpen] = useState(false);
+  const [nextUpId, setNextUpId] = useState(null);
   const [busy, setBusy] = useState('');
   const [toast, setToast] = useState('');
   const [dragging, setDragging] = useState(false);
@@ -234,11 +236,27 @@ export default function App() {
     tracksRef.current = tracks;
   }, [tracks]);
   useEffect(() => {
-    navRef.current = { queue, currentId, shuffle, repeat };
-  }, [queue, currentId, shuffle, repeat]);
+    navRef.current = { queue, currentId, shuffle, repeat, nextUpId };
+  }, [queue, currentId, shuffle, repeat, nextUpId]);
 
   const currentTrack = tracks.find((t) => t.id === currentId) || null;
   const currentAlbum = albums.find((a) => a.id === currentTrack?.albumId) || null;
+  const queueTracks = useMemo(
+    () => queue.map((id) => tracks.find((t) => t.id === id)).filter(Boolean),
+    [queue, tracks]
+  );
+  const upNext = useMemo(() => {
+    if (nextUpId) {
+      const forced = tracks.find((t) => t.id === nextUpId);
+      if (forced && forced.id !== currentId) return forced;
+    }
+    if (!currentId || !queue.length || shuffle) return null;
+    const idx = queue.indexOf(currentId);
+    if (idx === -1) return null;
+    const nextId = queue[idx + 1] || (repeat === 'all' ? queue[0] : null);
+    if (!nextId || nextId === currentId) return null;
+    return tracks.find((t) => t.id === nextId) || null;
+  }, [nextUpId, currentId, queue, shuffle, repeat, tracks]);
   const coverUrl =
     useObjectUrl(currentAlbum?.coverBlob) || currentAlbum?.coverUrl || '';
   const albumsById = useMemo(
@@ -541,8 +559,23 @@ export default function App() {
 
   const next = useCallback((auto = false) => {
     const audio = audioRef.current;
-    const { queue: currentQueue, currentId: cid, shuffle: sh, repeat: rp } = navRef.current;
+    const {
+      queue: currentQueue,
+      currentId: cid,
+      shuffle: sh,
+      repeat: rp,
+      nextUpId: forcedId,
+    } = navRef.current;
     if (!audio || !currentQueue.length) return;
+    // una canción elegida a mano ("sonará después") tiene prioridad
+    if (forcedId) {
+      setNextUpId(null);
+      if (forcedId !== cid && currentQueue.includes(forcedId)) {
+        playOnLoadRef.current = true;
+        setCurrentId(forcedId);
+        return;
+      }
+    }
     if (rp === 'one' && auto) {
       audio.currentTime = 0;
       audio.play().catch(() => {});
@@ -607,6 +640,7 @@ export default function App() {
       audio?.play().catch(() => {});
       return;
     }
+    setNextUpId(null);
     setQueue(queueIds && queueIds.length ? queueIds : [track.id]);
     playOnLoadRef.current = true;
     setCurrentId(track.id);
@@ -623,6 +657,57 @@ export default function App() {
     },
     [playTrack, notify]
   );
+
+  const playFromLibrary = useCallback(
+    (trackId) => {
+      const track = tracksRef.current.find((t) => t.id === trackId);
+      if (!track) return;
+      const ids = [...tracksRef.current]
+        .sort((a, b) => (a.addedAt || 0) - (b.addedAt || 0))
+        .map((t) => t.id);
+      playTrack(track, ids);
+    },
+    [playTrack]
+  );
+
+  const playFromQueue = useCallback(
+    (trackId) => {
+      const track = tracksRef.current.find((t) => t.id === trackId);
+      if (!track) return;
+      playTrack(track, navRef.current.queue);
+    },
+    [playTrack]
+  );
+
+  const playNextInQueue = useCallback(
+    (trackId) => {
+      if (!trackId) return;
+      const { currentId: cid } = navRef.current;
+      setQueue((prev) => {
+        const base = prev.filter((id) => id !== trackId);
+        if (!cid) return [...base, trackId];
+        const idx = base.indexOf(cid);
+        if (idx === -1) return [cid, ...base, trackId];
+        base.splice(idx + 1, 0, trackId);
+        return base;
+      });
+      setNextUpId(trackId);
+      const title = tracksRef.current.find((t) => t.id === trackId)?.title;
+      notify(title ? `“${title}” sonará a continuación` : 'Se agregó a la cola');
+    },
+    [notify]
+  );
+
+  const expandPlayer = useCallback(() => setPlayerOpen(true), []);
+  const collapsePlayer = useCallback(() => setPlayerOpen(false), []);
+
+  const openAlbumFromPlayer = useCallback((albumId) => {
+    if (!albumId) return;
+    setPlayerOpen(false);
+    setQuery('');
+    setView({ name: 'album', id: albumId });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
 
   const onLoadedMetadata = (e) => {
     const audio = e.target;
@@ -1542,6 +1627,11 @@ export default function App() {
         volume={volume}
         shuffle={shuffle}
         repeat={repeat}
+        open={playerOpen}
+        upNext={upNext}
+        queueTracks={queueTracks}
+        allTracks={sortedTracks}
+        albumsById={albumsById}
         onToggle={toggle}
         onNext={() => next(false)}
         onPrev={prev}
@@ -1549,6 +1639,12 @@ export default function App() {
         onVolume={setVolume}
         onShuffle={() => setShuffle((v) => !v)}
         onRepeat={() => setRepeat((r) => REPEAT_CYCLE[r])}
+        onExpand={expandPlayer}
+        onCollapse={collapsePlayer}
+        onPickTrack={playFromLibrary}
+        onPickQueue={playFromQueue}
+        onPlayNext={playNextInQueue}
+        onOpenAlbum={openAlbumFromPlayer}
         onLyrics={() =>
           currentTrack && setView({ name: 'lyrics', id: currentTrack.id })
         }
