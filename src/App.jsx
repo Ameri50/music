@@ -233,7 +233,11 @@ async function syncLibrary(user, progress) {
   );
   const albums = [...visibleCloudAlbums, ...localUnsyncedAlbums, ...drive.albums];
   const tracks = [...cloudTracks, ...localUnsyncedTracks, ...drive.tracks];
-  for (const album of cloudAlbums) await putAlbum(album);
+  const visibleAlbumIds = new Set(visibleCloudAlbums.map((album) => album.id));
+  for (const album of cloudAlbums) {
+    if (visibleAlbumIds.has(album.id)) await putAlbum(album);
+    else await removeAlbum(album.id);
+  }
   for (const track of cloudTracks) await putTrack(track);
   albums.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   tracks.sort((a, b) => (a.addedAt || 0) - (b.addedAt || 0));
@@ -530,7 +534,11 @@ export default function App() {
       const nextTracks = [...mergedTracks, ...localUnsyncedTracks, ...drive.tracks].sort(
         (a, b) => (a.addedAt || 0) - (b.addedAt || 0)
       );
-      for (const album of mergedAlbums) await putAlbum(album);
+      const visibleAlbumIds = new Set(visibleAlbums.map((album) => album.id));
+      for (const album of mergedAlbums) {
+        if (visibleAlbumIds.has(album.id)) await putAlbum(album);
+        else await removeAlbum(album.id);
+      }
       for (const track of mergedTracks) await putTrack(track);
       setAlbums(nextAlbums);
       setTracks(nextTracks);
