@@ -1,0 +1,50 @@
+name: Actualizar biblioteca de Google Drive
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: drive-sync
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Código con el script
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Sitio publicado
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: site
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Leer la carpeta de Drive
+        run: node scripts/sync-drive.mjs site/drive-library.json
+
+      - name: Publicar si cambió
+        working-directory: site
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add drive-library.json
+          if git diff --cached --quiet; then
+            echo "La biblioteca no cambió."
+          else
+            git commit -m "chore: actualizar biblioteca de Google Drive"
+            git push origin HEAD:gh-pages
+          fi

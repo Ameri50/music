@@ -28,7 +28,9 @@ export default function TrackList({ tracks, albumsById, currentId, isPlaying, on
                     : track.artist || 'Artista desconocido'}
                 </span>
               </span>
-              <span className="track-dur">{fmtTime(track.duration)}</span>
+              <span className="track-dur">
+                {track.driveId ? 'Drive' : fmtTime(track.duration)}
+              </span>
             </button>
             {onLyrics && (
               <button

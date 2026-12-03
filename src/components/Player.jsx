@@ -114,7 +114,7 @@ function SheetRow({ track, album, index, active, isPlaying, playMode, onPlay, on
             {[track.artist || album?.artist, album?.name].filter(Boolean).join(' · ') || 'ONDA'}
           </span>
         </span>
-        <span className="sheet-row-dur">{fmtTime(track.duration)}</span>
+        <span className="sheet-row-dur">{track.driveId ? 'Drive' : fmtTime(track.duration)}</span>
       </button>
       {!active && (
         <button
@@ -134,6 +134,7 @@ export default function Player({
   track,
   album,
   isPlaying,
+  isDrive = false,
   time,
   duration,
   volume,
@@ -161,8 +162,16 @@ export default function Player({
 }) {
   const [tab, setTab] = useState('queue');
   const [playMode, setPlayMode] = useState('play');
+  // El iframe de Drive se monta al abrir la hoja y se mantiene montado al
+  // cerrarla, para que el audio siga sonando en segundo plano.
+  const [driveArmed, setDriveArmed] = useState(false);
   const scrollRef = useRef(null);
   const pickerRef = useRef(null);
+
+  useEffect(() => {
+    if (!isDrive) setDriveArmed(false);
+    else if (open) setDriveArmed(true);
+  }, [isDrive, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -189,6 +198,15 @@ export default function Player({
   const remaining = Math.max(0, (duration || 0) - (time || 0));
   const list = tab === 'queue' ? queueTracks : allTracks;
   const sheetVisible = open && Boolean(track);
+  // Con una canción de Drive el reproductor de Google vive dentro de la hoja:
+  // se mantiene montada (aunque esté oculta) para que el audio no se corte.
+  const sheetMounted = Boolean(track) && (open || isDrive);
+  const driveViewUrl = track?.driveId
+    ? `https://drive.google.com/file/d/${encodeURIComponent(track.driveId)}/view`
+    : '';
+  const drivePreviewUrl = track?.driveId
+    ? `https://drive.google.com/file/d/${encodeURIComponent(track.driveId)}/preview`
+    : '';
   const artistName = track ? track.artist || album?.artist || 'Artista desconocido' : '';
   const albumName = album?.name || '';
 
@@ -238,20 +256,22 @@ export default function Player({
   return (
     <>
       <div className={`player ${track ? '' : 'is-empty'} ${sheetVisible ? 'is-open' : ''}`}>
-        <div className="seek-wrap">
-          <input
-            className="seek"
-            type="range"
-            min="0"
-            max={Math.max(duration || 0, 0.1)}
-            step="0.5"
-            value={Math.min(time, duration || 0)}
-            onChange={(e) => onSeek(Number(e.target.value))}
-            style={{ '--pct': `${pct}%` }}
-            disabled={!track}
-            aria-label="Posición de la canción"
-          />
-        </div>
+        {!isDrive && (
+          <div className="seek-wrap">
+            <input
+              className="seek"
+              type="range"
+              min="0"
+              max={Math.max(duration || 0, 0.1)}
+              step="0.5"
+              value={Math.min(time, duration || 0)}
+              onChange={(e) => onSeek(Number(e.target.value))}
+              style={{ '--pct': `${pct}%` }}
+              disabled={!track}
+              aria-label="Posición de la canción"
+            />
+          </div>
+        )}
         <div className="player-inner">
           <div className="now">
             <button
@@ -278,7 +298,7 @@ export default function Player({
                   ? [artistName, albumName].filter(Boolean).join(' · ')
                   : 'Elige una canción'}
               </span>
-              {track && (
+              {track && !isDrive && (
                 <span className="now-time">
                   {fmtTime(time)} / {fmtTime(duration)}
                 </span>
@@ -312,9 +332,11 @@ export default function Player({
               className="play-btn"
               onClick={onToggle}
               disabled={!track}
-              aria-label={isPlaying ? 'Pausar' : 'Reproducir'}
+              aria-label={
+                isDrive ? 'Abrir reproductor de Google Drive' : isPlaying ? 'Pausar' : 'Reproducir'
+              }
             >
-              {isPlaying ? Icon.pause : Icon.play}
+              {isPlaying && !isDrive ? Icon.pause : Icon.play}
             </button>
             <button className="icon-btn" onClick={onNext} disabled={!track} aria-label="Siguiente" title="Siguiente">
               {Icon.next}
@@ -329,25 +351,31 @@ export default function Player({
             </button>
           </div>
 
-          <div className="vol">
-            <span className="vol-icon">{Icon.volume}</span>
-            <input
-              type="range"
-              min="0"
-              max="1"
-              step="0.01"
-              value={volume}
-              onChange={(e) => onVolume(Number(e.target.value))}
-              aria-label="Volumen"
-            />
-          </div>
+          {!isDrive && (
+            <div className="vol">
+              <span className="vol-icon">{Icon.volume}</span>
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.01"
+                value={volume}
+                onChange={(e) => onVolume(Number(e.target.value))}
+                aria-label="Volumen"
+              />
+            </div>
+          )}
         </div>
       </div>
 
-      {sheetVisible && (
-        <div className="sheet-backdrop" onClick={onCollapse}>
+      {sheetMounted && (
+        <div
+          className={`sheet-backdrop ${open ? '' : 'is-hidden'}`}
+          onClick={onCollapse}
+          aria-hidden={open ? undefined : true}
+        >
           <section
-            className="sheet"
+            className={`sheet ${isDrive ? 'is-drive' : ''}`}
             role="dialog"
             aria-modal="true"
             aria-label="Reproductor ampliado"
@@ -368,9 +396,22 @@ export default function Player({
             </div>
 
             <div className="sheet-scroll" ref={scrollRef}>
-              <div className="sheet-cover-wrap">
-                <AlbumCover album={album} className="sheet-cover" />
-              </div>
+              {isDrive ? (
+                <div className="drive-frame">
+                  {driveArmed && (
+                    <iframe
+                      src={drivePreviewUrl}
+                      title={`Google Drive: ${track.title}`}
+                      allow="autoplay; encrypted-media; fullscreen"
+                      allowFullScreen
+                    />
+                  )}
+                </div>
+              ) : (
+                <div className="sheet-cover-wrap">
+                  <AlbumCover album={album} className="sheet-cover" />
+                </div>
+              )}
 
               <div className="sheet-meta">
                 <h2 className="sheet-title">{track.title}</h2>
@@ -385,59 +426,82 @@ export default function Player({
                 </button>
               </div>
 
-              <div className="sheet-seek">
-                <input
-                  className="seek"
-                  type="range"
-                  min="0"
-                  max={Math.max(duration || 0, 0.1)}
-                  step="0.5"
-                  value={Math.min(time, duration || 0)}
-                  onChange={(e) => onSeek(Number(e.target.value))}
-                  style={{ '--pct': `${pct}%` }}
-                  aria-label="Posición de la canción"
-                />
-                <div className="sheet-times">
-                  <span>{fmtTime(time)}</span>
-                  <span>-{fmtTime(remaining)}</span>
+              {isDrive ? (
+                <div className="sheet-drive-controls">
+                  <button className="sheet-ctrl" onClick={onPrev} aria-label="Anterior" title="Anterior">
+                    {Icon.prev}
+                  </button>
+                  <a
+                    className="sheet-drive-open"
+                    href={driveViewUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Abrir en Drive ↗
+                  </a>
+                  <button className="sheet-ctrl" onClick={onNext} aria-label="Siguiente" title="Siguiente">
+                    {Icon.next}
+                  </button>
                 </div>
-              </div>
+              ) : (
+                <>
+                  <div className="sheet-seek">
+                    <input
+                      className="seek"
+                      type="range"
+                      min="0"
+                      max={Math.max(duration || 0, 0.1)}
+                      step="0.5"
+                      value={Math.min(time, duration || 0)}
+                      onChange={(e) => onSeek(Number(e.target.value))}
+                      style={{ '--pct': `${pct}%` }}
+                      aria-label="Posición de la canción"
+                    />
+                    <div className="sheet-times">
+                      <span>{fmtTime(time)}</span>
+                      <span>-{fmtTime(remaining)}</span>
+                    </div>
+                  </div>
 
-              <div className="sheet-controls">
-                <button
-                  className={`sheet-ctrl ghost ${shuffle ? 'on' : ''}`}
-                  onClick={onShuffle}
-                  aria-label="Aleatorio"
-                  aria-pressed={shuffle}
-                  title="Aleatorio"
-                >
-                  {Icon.shuffle}
-                </button>
-                <button className="sheet-ctrl" onClick={onPrev} aria-label="Anterior" title="Anterior">
-                  {Icon.prev}
-                </button>
-                <button
-                  className="sheet-play"
-                  onClick={onToggle}
-                  aria-label={isPlaying ? 'Pausar' : 'Reproducir'}
-                >
-                  {isPlaying ? Icon.pause : Icon.play}
-                </button>
-                <button className="sheet-ctrl" onClick={onNext} aria-label="Siguiente" title="Siguiente">
-                  {Icon.next}
-                </button>
-                <button
-                  className={`sheet-ctrl ghost ${repeat !== 'off' ? 'on' : ''}`}
-                  onClick={onRepeat}
-                  aria-label={REPEAT_LABEL[repeat]}
-                  title={REPEAT_LABEL[repeat]}
-                >
-                  {repeat === 'one' ? Icon.repeatOne : Icon.repeat}
-                </button>
-              </div>
+                  <div className="sheet-controls">
+                    <button
+                      className={`sheet-ctrl ghost ${shuffle ? 'on' : ''}`}
+                      onClick={onShuffle}
+                      aria-label="Aleatorio"
+                      aria-pressed={shuffle}
+                      title="Aleatorio"
+                    >
+                      {Icon.shuffle}
+                    </button>
+                    <button className="sheet-ctrl" onClick={onPrev} aria-label="Anterior" title="Anterior">
+                      {Icon.prev}
+                    </button>
+                    <button
+                      className="sheet-play"
+                      onClick={onToggle}
+                      aria-label={isPlaying ? 'Pausar' : 'Reproducir'}
+                    >
+                      {isPlaying ? Icon.pause : Icon.play}
+                    </button>
+                    <button className="sheet-ctrl" onClick={onNext} aria-label="Siguiente" title="Siguiente">
+                      {Icon.next}
+                    </button>
+                    <button
+                      className={`sheet-ctrl ghost ${repeat !== 'off' ? 'on' : ''}`}
+                      onClick={onRepeat}
+                      aria-label={REPEAT_LABEL[repeat]}
+                      title={REPEAT_LABEL[repeat]}
+                    >
+                      {repeat === 'one' ? Icon.repeatOne : Icon.repeat}
+                    </button>
+                  </div>
+                </>
+              )}
 
               <div className="sheet-next">
-                {upNext ? (
+                {isDrive ? (
+                  'Play, pausa y avance están dentro del reproductor de Google Drive.'
+                ) : upNext ? (
                   <>
                     A continuación: <b>{upNext.title}</b>
                   </>

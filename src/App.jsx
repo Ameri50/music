@@ -37,6 +37,12 @@ import {
   uploadTrackAudio,
   watchAuth,
 } from './lib/cloud';
+import {
+  fetchDriveLibrary,
+  isDriveItem,
+  mergeDriveLibrary,
+  staleDriveIds,
+} from './lib/drive';
 import { useObjectUrl } from './lib/useObjectUrl';
 import AlbumCover from './components/AlbumCover';
 import Player from './components/Player';
@@ -48,6 +54,27 @@ const PLAYLIST_URL =
 const REAL_HASTA_SPOTIFY =
   'https://open.spotify.com/intl-es/album/4Gqg391dMB9BA7pPW331Ag?si=H5XjjPQgSJ6eOvgiylsMvA';
 const REPEAT_CYCLE = { all: 'one', one: 'off', off: 'all' };
+
+const nameKey = (name = '') =>
+  String(name)
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '');
+
+// Un álbum vacío que dejó una subida fallida no debe duplicar el álbum que
+// ahora viene de Drive. Si tiene canciones, se respeta.
+function hideDuplicateCloudAlbums(cloudAlbums, tracks, driveAlbums) {
+  const driveNames = new Set();
+  for (const album of driveAlbums) {
+    driveNames.add(nameKey(album.name));
+    for (const alias of album.aliases || []) driveNames.add(nameKey(alias));
+  }
+  const withTracks = new Set(tracks.map((track) => track.albumId));
+  return cloudAlbums.filter(
+    (album) => withTracks.has(album.id) || !driveNames.has(nameKey(album.name))
+  );
+}
 
 function ShuffleIcon() {
   return (
@@ -72,34 +99,61 @@ function ShuffleIcon() {
 let bootProgressCb = null;
 const bootCache = new Map();
 
+// Los elementos de Drive viven en IndexedDB para conservar la duración ya
+// medida y sobrevivir sin conexión, pero nunca se envían a Firestore.
+async function applyDriveLibrary(manifest, localAlbums, localTracks) {
+  if (!manifest) {
+    return {
+      albums: localAlbums.filter(isDriveItem),
+      tracks: localTracks.filter(isDriveItem),
+    };
+  }
+  const stale = staleDriveIds(manifest, localAlbums, localTracks);
+  for (const id of stale.albumIds) await removeAlbum(id);
+  for (const id of stale.trackIds) await removeTrack(id);
+  const merged = mergeDriveLibrary(manifest, localAlbums, localTracks);
+  for (const album of merged.albums) await putAlbum(album);
+  for (const track of merged.tracks) await putTrack(track);
+  return merged;
+}
+
 async function syncLibrary(user, progress) {
   const uidKey = user.uid;
   const localAlbums = await getAlbums();
   const localTracks = await getTracks();
+  const cloudLocalAlbums = localAlbums.filter((album) => !isDriveItem(album));
+  const cloudLocalTracks = localTracks.filter((track) => !isDriveItem(track));
+  const manifestPromise = fetchDriveLibrary().catch(() => null);
   let cloud;
   try {
     cloud = await fetchCloudLibrary();
   } catch (err) {
     if (err?.code?.includes('permission-denied')) throw err;
     // sin conexión: se abre con lo que ya está guardado en el dispositivo
+    const drive = await applyDriveLibrary(await manifestPromise, localAlbums, localTracks);
     return {
-      albums: [...localAlbums].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)),
-      tracks: [...localTracks].sort((a, b) => (a.addedAt || 0) - (b.addedAt || 0)),
+      albums: [...cloudLocalAlbums, ...drive.albums].sort(
+        (a, b) => (a.createdAt || 0) - (b.createdAt || 0)
+      ),
+      tracks: [...cloudLocalTracks, ...drive.tracks].sort(
+        (a, b) => (a.addedAt || 0) - (b.addedAt || 0)
+      ),
       background: null,
       offline: true,
     };
   }
+  const manifest = await manifestPromise;
 
   // La biblioteca es compartida: lo local de cualquier cuenta es visible.
   // Lo que falte por subir no bloquea el arranque: se envía después.
   let background = null;
 
   if (!cloud.albums.length && !cloud.tracks.length) {
-    if (localAlbums.length || localTracks.length) {
+    if (cloudLocalAlbums.length || cloudLocalTracks.length) {
       // primera sincronización: se conserva lo local y se sube aparte
       background = {
-        albums: [...localAlbums].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)),
-        tracks: localTracks.filter((t) => t.blob),
+        albums: [...cloudLocalAlbums].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)),
+        tracks: cloudLocalTracks.filter((t) => t.blob),
       };
       progress('Biblioteca lista · sincronizando en la nube…');
     } else {
@@ -123,8 +177,8 @@ async function syncLibrary(user, progress) {
       cloud = await fetchCloudLibrary();
     }
   } else {
-    const unsyncedAlbums = localAlbums.filter((a) => !a.synced);
-    const unsyncedTracks = localTracks.filter((t) => !t.synced && t.blob);
+    const unsyncedAlbums = cloudLocalAlbums.filter((a) => !a.synced);
+    const unsyncedTracks = cloudLocalTracks.filter((t) => !t.synced && t.blob);
     if (unsyncedAlbums.length || unsyncedTracks.length) {
       background = { albums: unsyncedAlbums, tracks: unsyncedTracks };
     }
@@ -158,25 +212,27 @@ async function syncLibrary(user, progress) {
 
   const { albums: cloudAlbums, tracks: cloudTracks } = mergeCloudLibrary(
     cloud,
-    localAlbums,
-    localTracks,
+    cloudLocalAlbums,
+    cloudLocalTracks,
     uidKey
   );
-  const stale = staleLocalItems(cloud, localAlbums, localTracks);
+  const stale = staleLocalItems(cloud, cloudLocalAlbums, cloudLocalTracks);
   for (const id of stale.albumIds) await removeAlbum(id);
   for (const id of stale.trackIds) await removeTrack(id);
 
   // lo local aún sin subir sigue visible mientras la nube se actualiza
   const cloudAlbumIds = new Set(cloudAlbums.map((a) => a.id));
   const cloudTrackIds = new Set(cloudTracks.map((t) => t.id));
-  const albums = [
-    ...cloudAlbums,
-    ...localAlbums.filter((a) => !a.synced && !cloudAlbumIds.has(a.id)),
-  ];
-  const tracks = [
-    ...cloudTracks,
-    ...localTracks.filter((t) => !t.synced && !cloudTrackIds.has(t.id)),
-  ];
+  const drive = await applyDriveLibrary(manifest, localAlbums, localTracks);
+  const localUnsyncedAlbums = cloudLocalAlbums.filter((a) => !a.synced && !cloudAlbumIds.has(a.id));
+  const localUnsyncedTracks = cloudLocalTracks.filter((t) => !t.synced && !cloudTrackIds.has(t.id));
+  const visibleCloudAlbums = hideDuplicateCloudAlbums(
+    cloudAlbums,
+    [...cloudTracks, ...localUnsyncedTracks],
+    drive.albums
+  );
+  const albums = [...visibleCloudAlbums, ...localUnsyncedAlbums, ...drive.albums];
+  const tracks = [...cloudTracks, ...localUnsyncedTracks, ...drive.tracks];
   for (const album of cloudAlbums) await putAlbum(album);
   for (const track of cloudTracks) await putTrack(track);
   albums.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
@@ -437,28 +493,43 @@ export default function App() {
     if (!user || !ready || refreshingRef.current) return;
     refreshingRef.current = true;
     try {
-      const cloud = await fetchCloudLibrary();
-      const localAlbums = await getAlbums();
-      const localTracks = await getTracks();
-      const stale = staleLocalItems(cloud, localAlbums, localTracks);
+      const [cloud, manifest, localAlbums, localTracks] = await Promise.all([
+        fetchCloudLibrary(),
+        fetchDriveLibrary().catch(() => null),
+        getAlbums(),
+        getTracks(),
+      ]);
+      const cloudLocalAlbums = localAlbums.filter((album) => !isDriveItem(album));
+      const cloudLocalTracks = localTracks.filter((track) => !isDriveItem(track));
+      const stale = staleLocalItems(cloud, cloudLocalAlbums, cloudLocalTracks);
       for (const id of stale.albumIds) await removeAlbum(id);
       for (const id of stale.trackIds) await removeTrack(id);
       const { albums: mergedAlbums, tracks: mergedTracks } = mergeCloudLibrary(
         cloud,
-        localAlbums,
-        localTracks,
+        cloudLocalAlbums,
+        cloudLocalTracks,
         user.uid
       );
       const cloudAlbumIds = new Set(mergedAlbums.map((a) => a.id));
       const cloudTrackIds = new Set(mergedTracks.map((t) => t.id));
-      const nextAlbums = [
-        ...mergedAlbums,
-        ...localAlbums.filter((a) => !a.synced && !cloudAlbumIds.has(a.id)),
-      ].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
-      const nextTracks = [
-        ...mergedTracks,
-        ...localTracks.filter((t) => !t.synced && !cloudTrackIds.has(t.id)),
-      ].sort((a, b) => (a.addedAt || 0) - (b.addedAt || 0));
+      const drive = await applyDriveLibrary(manifest, localAlbums, localTracks);
+      const localUnsyncedAlbums = cloudLocalAlbums.filter(
+        (a) => !a.synced && !cloudAlbumIds.has(a.id)
+      );
+      const localUnsyncedTracks = cloudLocalTracks.filter(
+        (t) => !t.synced && !cloudTrackIds.has(t.id)
+      );
+      const visibleAlbums = hideDuplicateCloudAlbums(
+        mergedAlbums,
+        [...mergedTracks, ...localUnsyncedTracks],
+        drive.albums
+      );
+      const nextAlbums = [...visibleAlbums, ...localUnsyncedAlbums, ...drive.albums].sort(
+        (a, b) => (a.createdAt || 0) - (b.createdAt || 0)
+      );
+      const nextTracks = [...mergedTracks, ...localUnsyncedTracks, ...drive.tracks].sort(
+        (a, b) => (a.addedAt || 0) - (b.addedAt || 0)
+      );
       for (const album of mergedAlbums) await putAlbum(album);
       for (const track of mergedTracks) await putTrack(track);
       setAlbums(nextAlbums);
@@ -512,6 +583,20 @@ export default function App() {
 
     if (track.blob) {
       start(track.blob);
+    } else if (track.driveId) {
+      // Drive bloquea el audio directo por hotlink: se reproduce con su
+      // reproductor incrustado, que se monta en el reproductor ampliado.
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+      setTime(0);
+      setDuration(track.duration || 0);
+      setIsPlaying(false);
+      pendingRestoreRef.current = null;
+      if (playOnLoadRef.current) {
+        playOnLoadRef.current = false;
+        setPlayerOpen(true);
+      }
     } else if (user) {
       setBusy('Descargando canción…');
       downloadTrackAudio(track.ownerUid || user.uid, track.id)
@@ -551,6 +636,12 @@ export default function App() {
         playOnLoadRef.current = true;
         setCurrentId(currentQueue[0]);
       }
+      return;
+    }
+    const track = tracksRef.current.find((t) => t.id === cid);
+    if (track?.driveId) {
+      // El play/pausa vive dentro del reproductor de Drive: se abre para usarlo.
+      setPlayerOpen(true);
       return;
     }
     if (audio.paused) audio.play().catch(() => {});
@@ -637,6 +728,10 @@ export default function App() {
   const playTrack = useCallback((track, queueIds) => {
     const audio = audioRef.current;
     if (navRef.current.currentId === track.id) {
+      if (track.driveId) {
+        setPlayerOpen(true);
+        return;
+      }
       audio?.play().catch(() => {});
       return;
     }
@@ -843,26 +938,41 @@ export default function App() {
   }, [ready, currentId, volume, repeat, shuffle, queue]);
 
   const defaultAlbumId = useCallback(
-    () => (albums.find((a) => a.name === 'Sencillos') || albums[0] || {}).id,
+    () =>
+      (
+        albums.find((a) => !isDriveItem(a) && a.name === 'Sencillos') ||
+        albums.find((a) => !isDriveItem(a)) ||
+        albums[0] ||
+        {}
+      ).id,
     [albums]
   );
 
   const openPicker = useCallback(
     (albumId) => {
       const target = albumId || (view.name === 'album' ? view.id : defaultAlbumId());
+      if (isDriveItem(albums.find((a) => a.id === target))) {
+        notify('Ese álbum viene de Google Drive. Agrega las canciones en la carpeta de Drive.');
+        return;
+      }
       targetAlbumRef.current = target;
       if (fileRef.current) {
         fileRef.current.value = '';
         fileRef.current.click();
       }
     },
-    [view, defaultAlbumId]
+    [view, defaultAlbumId, albums, notify]
   );
 
   const handleFiles = useCallback(
     async (fileList, albumId) => {
       if (!albumId) {
         notify('Crea un álbum primero');
+        return;
+      }
+      const album = albums.find((a) => a.id === albumId);
+      if (isDriveItem(album)) {
+        notify('Ese álbum viene de Google Drive. Agrega las canciones desde la carpeta de Drive.');
         return;
       }
       if (!user) return;
@@ -888,7 +998,6 @@ export default function App() {
         notify('Esas canciones ya están en el álbum');
         return;
       }
-      const album = albums.find((a) => a.id === albumId);
       setBusy(`Agregando ${files.length} ${files.length === 1 ? 'canción' : 'canciones'}…`);
       const added = [];
       for (const file of files) {
@@ -1373,6 +1482,7 @@ export default function App() {
                         <div className="album-name">{album.name}</div>
                         <div className="album-meta">
                           {count} {count === 1 ? 'canción' : 'canciones'}
+                          {isDriveItem(album) ? ' · Drive' : ''}
                         </div>
                       </button>
                     );
@@ -1400,7 +1510,9 @@ export default function App() {
               <div className="album-head">
                 <AlbumCover album={albumView} className="cover-lg" />
                 <div className="album-info">
-                  <div className="album-kicker">Álbum</div>
+                  <div className="album-kicker">
+                    {isDriveItem(albumView) ? 'Álbum · Google Drive' : 'Álbum'}
+                  </div>
                   <h1>{albumView.name}</h1>
                   <p className="album-meta-line">
                     {albumView.artist || 'Varios artistas'} · {albumTracks.length}{' '}
@@ -1463,52 +1575,56 @@ export default function App() {
                 </div>
               </div>
 
-              <div
-                className={`dropzone ${dragging ? 'drag' : ''}`}
-                onClick={() => openPicker(albumView.id)}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDragging(true);
-                }}
-                onDragLeave={() => setDragging(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setDragging(false);
-                  handleFiles(e.dataTransfer.files, albumView.id);
-                }}
-              >
-                <span className="dz-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" width="20" height="20">
-                    <path
-                      d="M12 16V4m0 0L7 9m5-5 5 5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                </span>
-                <span>
-                  <b>Arrastra tus archivos</b> o toca para elegir · MP3, M4A, WAV…
-                </span>
-              </div>
+              {!isDriveItem(albumView) && (
+                <>
+                  <div
+                    className={`dropzone ${dragging ? 'drag' : ''}`}
+                    onClick={() => openPicker(albumView.id)}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDragging(true);
+                    }}
+                    onDragLeave={() => setDragging(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDragging(false);
+                      handleFiles(e.dataTransfer.files, albumView.id);
+                    }}
+                  >
+                    <span className="dz-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" width="20" height="20">
+                        <path
+                          d="M12 16V4m0 0L7 9m5-5 5 5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </span>
+                    <span>
+                      <b>Arrastra tus archivos</b> o toca para elegir · MP3, M4A, WAV…
+                    </span>
+                  </div>
 
-              {supportsFolder && (
-                <div className="folder-hint">
-                  <button className="folder-btn" onClick={() => openFolderPicker(albumView.id)}>
-                    <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
-                      <path
-                        d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.8"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                    Importar una carpeta completa de una vez
-                  </button>
-                </div>
+                  {supportsFolder && (
+                    <div className="folder-hint">
+                      <button className="folder-btn" onClick={() => openFolderPicker(albumView.id)}>
+                        <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+                          <path
+                            d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.8"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                        Importar una carpeta completa de una vez
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
 
               <div className="section-head">
@@ -1529,7 +1645,11 @@ export default function App() {
               ) : (
                 <div className="empty">
                   <h3>Este álbum está vacío</h3>
-                  <p>Sube tus archivos de audio para empezar a escucharlo aquí.</p>
+                  <p>
+                    {isDriveItem(albumView)
+                      ? 'Todavía no hay canciones en esta carpeta de Google Drive.'
+                      : 'Sube tus archivos de audio para empezar a escucharlo aquí.'}
+                  </p>
                 </div>
               )}
             </section>
@@ -1622,6 +1742,7 @@ export default function App() {
         track={currentTrack}
         album={currentAlbum}
         isPlaying={isPlaying}
+        isDrive={isDriveItem(currentTrack)}
         time={time}
         duration={duration}
         volume={volume}

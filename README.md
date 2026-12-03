@@ -7,6 +7,7 @@ Reproductor de música personal hecho en React. Sube tus canciones y escúchalas
 ## Qué incluye
 
 - **Biblioteca compartida**: álbumes y canciones se guardan en Firebase (Firestore + Storage) y los ve cualquier cuenta que inicie sesión, en todos los dispositivos. El audio se cachea en IndexedDB para seguir sonando sin conexión.
+- **Biblioteca de Google Drive**: las canciones de una carpeta pública de Drive aparecen solas en ONDA (se actualizan cada pocos minutos) y se reproducen con el reproductor incrustado de Google, sin gastar Firebase Storage.
 - **Álbum de Anuel** ya creado, con enlace a la playlist oficial de YouTube y espacio para subir sus canciones.
 - **Crear desde Spotify**: pega el enlace de un álbum y ONDA completa el nombre y la portada; el audio se agrega con tus propios archivos.
 - **Enlaces por álbum**: agrega links de Spotify o YouTube desde *Editar* (abren la app oficial; el audio se reproduce ahí).
@@ -15,6 +16,16 @@ Reproductor de música personal hecho en React. Sube tus canciones y escúchalas
 - **Reproductor completo**: play/pausa, siguiente/anterior, barra de progreso, volumen, aleatorio y repetir. El botón *Aleatorio* junto a *Reproducir* mezcla el álbum o toda la biblioteca.
 - **Letras**: toca el título en el reproductor (o el icono de líneas de una canción) para abrir su letra, con los enlaces de Spotify y YouTube del álbum debajo. La letra la agrega o edita quien subió la canción y se sincroniza para todas las cuentas.
 - **Recuerda dónde ibas**: al volver a abrir, restaura la última canción y su posición.
+
+## Biblioteca de Google Drive
+
+Las canciones también pueden vivir en una carpeta pública de Google Drive, sin gastar la cuota de Firebase Storage:
+
+- `scripts/sync-drive.mjs` recorre la carpeta (incluidas subcarpetas), agrupa los álbumes, quita duplicados y escribe `public/drive-library.json`. No necesita API key: lee el listado público de `embeddedfolderview`.
+- El workflow `.github/workflows/drive-sync.yml` regenera ese archivo cada ~10 minutos y lo publica en la rama `gh-pages`. Lo que agregues o borres en Drive se refleja solo en la app (puede tardar unos minutos).
+- El audio se reproduce con el **reproductor incrustado de Google Drive** dentro del reproductor ampliado. Google bloquea la descarga y el streaming directo de archivos por hotlink (responde 403 a las peticiones del navegador), así que play, pausa y avance se controlan en ese reproductor; en ONDA, *Siguiente* y *Anterior* cambian de canción y *Abrir en Drive* enseña el archivo original.
+- Las canciones de Drive no tienen duración en la lista (muestra *Drive*) ni avanzan solas al terminar: al no poder escuchar el audio, la app no sabe cuándo acaba. La biblioteca sigue funcionando igual.
+- Los álbumes de Drive son de **solo lectura** en ONDA: se agregan, renombran o borran desde la carpeta de Drive.
 
 ## Por qué no trae el audio de YouTube
 
